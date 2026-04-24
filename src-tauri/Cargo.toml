@@ -1,0 +1,20 @@
+[package]
+name = "game-launcher"
+version = "0.1.0"
+description = "A game launcher built with Tauri"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "game_launcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
