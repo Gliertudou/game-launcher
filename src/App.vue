@@ -10,6 +10,12 @@ interface Game {
   category: string | null;
 }
 
+interface Toast {
+  id: number;
+  message: string;
+  type: "error" | "success";
+}
+
 const games = ref<Game[]>([]);
 const searchQuery = ref("");
 const showModal = ref(false);
@@ -21,6 +27,16 @@ const contextMenu = ref<{ visible: boolean; x: number; y: number; gameId: number
 });
 const newGame = ref({ name: "", exePath: "" });
 const launchingId = ref<number | null>(null);
+const toasts = ref<Toast[]>([]);
+let toastId = 0;
+
+function showToast(message: string, type: "error" | "success" = "error") {
+  const id = toastId++;
+  toasts.value.push({ id, message, type });
+  setTimeout(() => {
+    toasts.value = toasts.value.filter((t) => t.id !== id);
+  }, 3000);
+}
 
 const filteredGames = computed(() => {
   const q = searchQuery.value.toLowerCase().trim();
@@ -45,7 +61,7 @@ async function fetchGames() {
   try {
     games.value = await invoke<Game[]>("get_games");
   } catch (e) {
-    console.error("Failed to fetch games:", e);
+    showToast(`加载游戏列表失败: ${e}`, "error");
   }
 }
 
@@ -58,9 +74,10 @@ async function handleAddGame() {
     });
     newGame.value = { name: "", exePath: "" };
     showModal.value = false;
+    showToast("游戏添加成功", "success");
     await fetchGames();
   } catch (e) {
-    console.error("Failed to add game:", e);
+    showToast(`添加游戏失败: ${e}`, "error");
   }
 }
 
@@ -68,8 +85,9 @@ async function handleLaunchGame(game: Game) {
   launchingId.value = game.id;
   try {
     await invoke("launch_game", { exePath: game.exe_path });
+    showToast(`${game.name} 启动成功`, "success");
   } catch (e) {
-    console.error("Failed to launch game:", e);
+    showToast(`启动失败: ${e}`, "error");
   }
   setTimeout(() => {
     launchingId.value = null;
@@ -87,9 +105,10 @@ async function handleDeleteGame() {
   if (id === null) return;
   try {
     await invoke("delete_game", { id });
+    showToast("游戏已删除", "success");
     await fetchGames();
   } catch (e) {
-    console.error("Failed to delete game:", e);
+    showToast(`删除失败: ${e}`, "error");
   }
 }
 
@@ -153,6 +172,19 @@ onMounted(fetchGames);
 
     <div v-if="contextMenu.visible" class="context-menu" :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }" @click.stop>
       <div class="context-menu-item delete" @click="handleDeleteGame">🗑️ 删除</div>
+    </div>
+
+    <div class="toast-container">
+      <TransitionGroup name="toast">
+        <div
+          v-for="toast in toasts"
+          :key="toast.id"
+          class="toast"
+          :class="toast.type"
+        >
+          {{ toast.type === 'error' ? '❌' : '✅' }} {{ toast.message }}
+        </div>
+      </TransitionGroup>
     </div>
 
     <Teleport to="body">
@@ -376,6 +408,58 @@ onMounted(fetchGames);
 
 .context-menu-item.delete {
   color: var(--error);
+}
+
+.toast-container {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.toast {
+  padding: 12px 20px;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  backdrop-filter: blur(16px);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+  max-width: 380px;
+  word-break: break-word;
+}
+
+.toast.error {
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+}
+
+.toast.success {
+  background: rgba(34, 197, 94, 0.15);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  color: #86efac;
+}
+
+.toast-enter-active {
+  transition: all 0.3s ease-out;
+}
+
+.toast-leave-active {
+  transition: all 0.25s ease-in;
+}
+
+.toast-enter-from {
+  opacity: 0;
+  transform: translateX(40px);
+}
+
+.toast-leave-to {
+  opacity: 0;
+  transform: translateX(40px);
 }
 
 .modal-overlay {
