@@ -4,13 +4,17 @@
 
 ## ✨ 功能特性
 
-- 🎮 游戏管理 — 添加、删除、搜索游戏
-- 🚀 一键启动 — 点击卡片即可启动游戏
-- 🔍 实时搜索 — 按名称过滤游戏列表
-- 🎨 深蓝主题 — 玻璃拟态卡片 + 深空蓝渐变背景
-- ✨ 流畅动画 — 卡片入场、悬停、按压动画（@vueuse/motion）
-- 🗄️ 本地数据库 — rusqlite 轻量存储，无需联网
-- 📦 NSIS 安装包 — 一键安装，自动创建桌面快捷方式
+- 🎮 **游戏管理** — 添加、删除、编辑、搜索游戏
+- 🚀 **一键启动** — 点击卡片即可启动游戏，记录游玩次数和最后游玩时间
+- 🔍 **实时搜索** — 按名称过滤游戏列表
+- 🎨 **深蓝主题** — 玻璃拟态卡片 + 深空蓝渐变背景
+- ✨ **流畅动画** — 卡片入场、悬停、按压动画
+- 🗄️ **本地数据库** — rusqlite 轻量存储，无需联网
+- 📦 **NSIS 安装包** — 一键安装，自动创建桌面快捷方式
+- 🔎 **自动扫描** — 一键扫描 Windows 已安装游戏（Registry 查询）
+- 🖼️ **图标提取** — 自动从游戏 exe 提取图标
+- 🖥️ **管理员权限** — 支持需要管理员权限的游戏自动提权启动
+- 📁 **文件选择器** — 集成原生文件选择对话框
 
 ## 🛠️ 技术栈
 
@@ -22,7 +26,7 @@
 | 包管理器 | pnpm |
 | 后端语言 | Rust |
 | 本地数据库 | rusqlite (bundled SQLite) |
-| 动画库 | @vueuse/motion |
+| Windows API | windows crate (ExtractAssociatedIconW, ShellExecuteW) |
 | 打包格式 | NSIS |
 
 ## 📁 项目结构
@@ -40,11 +44,16 @@ game-launcher/
 │   └── vite.svg
 │
 ├── src/                        # Vue 前端源码
-│   ├── main.ts                 # 应用入口（Vue + MotionPlugin + 主题）
+│   ├── main.ts                 # 应用入口
 │   ├── App.vue                 # 主页组件（工具栏 + 卡片网格 + 弹窗 + Toast）
 │   ├── env.d.ts                # TypeScript 类型声明
-│   └── styles/
-│       └── theme.css           # 深蓝配色 CSS 变量
+│   ├── styles/
+│   │   └── theme.css           # 深蓝配色 CSS 变量
+│   ├── components/
+│   │   ├── AddGameDialog.vue   # 添加/编辑游戏对话框
+│   │   └── InstalledGamesScanner.vue  # 已安装游戏扫描器
+│   └── types/
+│       └── index.ts             # TypeScript 类型定义
 │
 └── src-tauri/                  # Tauri v2 Rust 后端
     ├── Cargo.toml              # Rust 依赖配置
@@ -54,9 +63,11 @@ game-launcher/
     │   └── default.json        # 权限声明
     ├── icons/                  # 应用图标（全平台）
     └── src/
-        ├── main.rs             # 程序入口
+        ├── main.rs             # 程序入口（管理员权限检测）
         ├── lib.rs              # Tauri 命令注册 + setup 初始化
-        └── db.rs               # 数据库模块（建表 + CRUD）
+        ├── db.rs               # 数据库模块（建表 + CRUD + 迁移）
+        ├── scanner.rs          # Windows 已安装游戏扫描器
+        └── icon.rs             # exe 图标提取器（原生 + PowerShell 备用）
 ```
 
 ## 🚀 快速开始
@@ -109,11 +120,33 @@ pnpm tauri build
 
 | 命令 | 参数 | 返回值 | 说明 |
 |------|------|--------|------|
-| `add_game` | `name`, `exePath` | `String` | 添加游戏 |
-| `get_games` | — | `Game[]` | 获取所有游戏 |
+| `add_game` | `name`, `exePath`, `coverPath?`, `category?` | `String` | 添加游戏（可选封面路径和分类） |
+| `get_games` | — | `Game[]` | 获取所有游戏（含游玩统计） |
 | `delete_game` | `id` | `String` | 删除游戏 |
-| `update_game` | `id`, `name`, `exePath` | `String` | 更新游戏信息 |
-| `launch_game` | `exePath` | `String` | 启动游戏（设置工作目录 + 独立进程） |
+| `update_game` | `id`, `name`, `exePath`, `coverPath?`, `category?` | `String` | 更新游戏信息 |
+| `launch_game` | `gameId`, `exePath` | `String` | 启动游戏并记录游玩次数 |
+| `scan_games` | — | `InstalledGame[]` | 扫描 Windows 已安装游戏 |
+| `extract_icon` | `exePath`, `size?` | `String` | 提取 exe 图标（Base64 PNG） |
+| `relaunch_as_admin` | — | `String` | 以管理员权限重启应用 |
+| `pick_exe_file` | — | `String \| null` | 打开文件选择对话框 |
+
+## 🗄️ 数据库 Schema
+
+```sql
+CREATE TABLE IF NOT EXISTS games (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    exe_path TEXT NOT NULL,
+    cover_path TEXT,
+    category TEXT,
+    play_count INTEGER DEFAULT 0,
+    last_played TEXT
+);
+```
+
+## 🔐 管理员权限
+
+应用支持以管理员权限运行，适用于需要提升权限的游戏。通过 `relaunch_as_admin` 命令可以一键以管理员权限重启应用。
 
 ## 📄 License
 

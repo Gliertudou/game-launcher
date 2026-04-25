@@ -1,14 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-
-interface Game {
-  id: number;
-  name: string;
-  exe_path: string;
-  cover_path: string | null;
-  category: string | null;
-}
+import { convertFileSrc } from "@tauri-apps/api/core";
+import type { Game } from "./types";
+import InstalledGamesScanner from "./components/InstalledGamesScanner.vue";
+import AddGameDialog from "./components/AddGameDialog.vue";
 
 interface Toast {
   id: number;
@@ -18,14 +14,16 @@ interface Toast {
 
 const games = ref<Game[]>([]);
 const searchQuery = ref("");
-const showModal = ref(false);
+const showAddModal = ref(false);
+const showEditModal = ref(false);
+const showScannerModal = ref(false);
+const editingGame = ref<Game | null>(null);
 const contextMenu = ref<{ visible: boolean; x: number; y: number; gameId: number | null }>({
   visible: false,
   x: 0,
   y: 0,
   gameId: null,
 });
-const newGame = ref({ name: "", exePath: "" });
 const launchingId = ref<number | null>(null);
 const toasts = ref<Toast[]>([]);
 let toastId = 0;
@@ -44,6 +42,8 @@ const filteredGames = computed(() => {
   return games.value.filter((g) => g.name.toLowerCase().includes(q));
 });
 
+const gameCount = computed(() => games.value.length);
+
 function cardEnterTransition(index: number) {
   return {
     opacity: 1,
@@ -57,6 +57,30 @@ function cardEnterTransition(index: number) {
   };
 }
 
+function getIconUrl(coverPath: string | null): string | null {
+  if (!coverPath) return null;
+  return convertFileSrc(coverPath);
+}
+
+function formatLastPlayed(iso: string | null): string {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    const now = new Date();
+    const diffMs = now.getTime() - d.getTime();
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return "刚刚";
+    if (diffMin < 60) return `${diffMin} 分钟前`;
+    const diffH = Math.floor(diffMin / 60);
+    if (diffH < 24) return `${diffH} 小时前`;
+    const diffD = Math.floor(diffH / 24);
+    if (diffD < 30) return `${diffD} 天前`;
+    return d.toLocaleDateString("zh-CN");
+  } catch {
+    return "";
+  }
+}
+
 async function fetchGames() {
   try {
     games.value = await invoke<Game[]>("get_games");
@@ -65,38 +89,27 @@ async function fetchGames() {
   }
 }
 
-async function handleAddGame() {
-  if (!newGame.value.name.trim() || !newGame.value.exePath.trim()) return;
-  try {
-    await invoke("add_game", {
-      name: newGame.value.name,
-      exePath: newGame.value.exePath,
-    });
-    newGame.value = { name: "", exePath: "" };
-    showModal.value = false;
-    showToast("游戏添加成功", "success");
-    await fetchGames();
-  } catch (e) {
-    showToast(`添加游戏失败: ${e}`, "error");
-  }
-}
-
 async function handleLaunchGame(game: Game) {
   launchingId.value = game.id;
   try {
-    await invoke("launch_game", { exePath: game.exe_path });
+    await invoke("launch_game", { gameId: game.id, exePath: game.exe_path });
     showToast(`${game.name} 启动成功`, "success");
   } catch (e) {
     showToast(`启动失败: ${e}`, "error");
   }
   setTimeout(() => {
     launchingId.value = null;
+    fetchGames();
   }, 800);
 }
 
 function handleContextMenu(e: MouseEvent, gameId: number) {
   e.preventDefault();
   contextMenu.value = { visible: true, x: e.clientX, y: e.clientY, gameId };
+}
+
+function findGameById(id: number): Game | undefined {
+  return games.value.find((g) => g.id === id);
 }
 
 async function handleDeleteGame() {
@@ -112,11 +125,32 @@ async function handleDeleteGame() {
   }
 }
 
+function handleEditGame() {
+  const id = contextMenu.value.gameId;
+  contextMenu.value.visible = false;
+  if (id === null) return;
+  const game = findGameById(id);
+  if (game) {
+    editingGame.value = game;
+    showEditModal.value = true;
+  }
+}
+
 function closeContextMenu() {
   contextMenu.value.visible = false;
 }
 
-onMounted(fetchGames);
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    closeContextMenu();
+  }
+}
+
+onMounted(() => {
+  fetchGames();
+  window.addEventListener("keydown", onKeydown);
+});
+onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 </script>
 
 <template>
@@ -124,6 +158,7 @@ onMounted(fetchGames);
     <header class="toolbar">
       <h1 class="logo">🎮 Game Launcher</h1>
       <div class="toolbar-actions">
+        <span class="game-count">{{ gameCount }} 款游戏</span>
         <div class="search-box">
           <span class="search-icon">🔍</span>
           <input
@@ -133,7 +168,8 @@ onMounted(fetchGames);
             class="search-input"
           />
         </div>
-        <button class="btn-add" @click="showModal = true">+ 添加游戏</button>
+        <button class="btn-scan" @click="showScannerModal = true">📡 扫描游戏</button>
+        <button class="btn-add" @click="showAddModal = true">+ 添加游戏</button>
       </div>
     </header>
 
@@ -164,13 +200,26 @@ onMounted(fetchGames);
           @click="handleLaunchGame(game)"
           @contextmenu="handleContextMenu($event, game.id)"
         >
-          <div class="card-icon">🎮</div>
+          <div class="card-icon">
+            <img
+              v-if="getIconUrl(game.cover_path)"
+              :src="getIconUrl(game.cover_path)!"
+              alt=""
+              class="card-icon-img"
+            />
+            <span v-else>🎮</span>
+          </div>
           <div class="card-name">{{ game.name }}</div>
+          <div v-if="game.play_count > 0" class="card-stats">
+            <span class="play-count">▶ {{ game.play_count }}</span>
+            <span v-if="game.last_played" class="last-played">{{ formatLastPlayed(game.last_played) }}</span>
+          </div>
         </div>
       </div>
     </main>
 
     <div v-if="contextMenu.visible" class="context-menu" :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }" @click.stop>
+      <div class="context-menu-item" @click="handleEditGame">✏️ 编辑</div>
       <div class="context-menu-item delete" @click="handleDeleteGame">🗑️ 删除</div>
     </div>
 
@@ -187,35 +236,24 @@ onMounted(fetchGames);
       </TransitionGroup>
     </div>
 
-    <Teleport to="body">
-      <div v-if="showModal" class="modal-overlay" @click.self="showModal = false">
-        <div class="modal" v-motion :initial="{ opacity: 0, scale: 0.9, y: 20 }" :enter="{ opacity: 1, scale: 1, y: 0, transition: { duration: 300, ease: 'easeOut' } }">
-          <h2 class="modal-title">添加游戏</h2>
-          <div class="form-group">
-            <label class="form-label">游戏名称</label>
-            <input
-              v-model="newGame.name"
-              type="text"
-              placeholder="例如：Minecraft"
-              class="form-input"
-            />
-          </div>
-          <div class="form-group">
-            <label class="form-label">exe 路径</label>
-            <input
-              v-model="newGame.exePath"
-              type="text"
-              placeholder="例如：C:\Games\Minecraft.exe"
-              class="form-input"
-            />
-          </div>
-          <div class="modal-actions">
-            <button class="btn-cancel" @click="showModal = false">取消</button>
-            <button class="btn-confirm" @click="handleAddGame">确认添加</button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <AddGameDialog
+      :visible="showAddModal"
+      @close="showAddModal = false"
+      @saved="fetchGames"
+    />
+
+    <AddGameDialog
+      :visible="showEditModal"
+      :edit-game="editingGame"
+      @close="showEditModal = false; editingGame = null"
+      @saved="fetchGames"
+    />
+
+    <InstalledGamesScanner
+      :visible="showScannerModal"
+      @close="showScannerModal = false"
+      @added="fetchGames"
+    />
   </div>
 </template>
 
@@ -254,6 +292,14 @@ onMounted(fetchGames);
   gap: 14px;
 }
 
+.game-count {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  padding: 4px 10px;
+  background: rgba(59, 130, 246, 0.06);
+  border-radius: 12px;
+}
+
 .search-box {
   position: relative;
   display: flex;
@@ -287,6 +333,28 @@ onMounted(fetchGames);
 .search-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
+}
+
+.btn-scan {
+  padding: 9px 20px;
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.1);
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+
+.btn-scan:hover {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(59, 130, 246, 0.4);
+  box-shadow: 0 4px 16px rgba(59, 130, 246, 0.2);
+}
+
+.btn-scan:active {
+  transform: scale(0.97);
 }
 
 .btn-add {
@@ -343,8 +411,8 @@ onMounted(fetchGames);
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding: 28px 16px 22px;
+  gap: 10px;
+  padding: 28px 16px 18px;
   background: rgba(16, 22, 48, 0.7);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(59, 130, 246, 0.15);
@@ -370,6 +438,19 @@ onMounted(fetchGames);
 .card-icon {
   font-size: 2.4rem;
   line-height: 1;
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.card-icon-img {
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  object-fit: contain;
+  background: rgba(8, 13, 31, 0.5);
 }
 
 .card-name {
@@ -381,6 +462,23 @@ onMounted(fetchGames);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.card-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.play-count {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.last-played {
+  opacity: 0.7;
 }
 
 .context-menu {
@@ -460,107 +558,5 @@ onMounted(fetchGames);
 .toast-leave-to {
   opacity: 0;
   transform: translateX(40px);
-}
-
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 900;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(4px);
-}
-
-.modal {
-  width: 420px;
-  max-width: 90vw;
-  padding: 32px;
-  background: rgba(16, 22, 48, 0.92);
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(59, 130, 246, 0.2);
-  border-radius: 16px;
-  box-shadow: 0 16px 64px rgba(0, 0, 0, 0.5);
-}
-
-.modal-title {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: var(--accent);
-  margin-bottom: 24px;
-}
-
-.form-group {
-  margin-bottom: 18px;
-}
-
-.form-label {
-  display: block;
-  font-size: 0.85rem;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
-  font-weight: 500;
-}
-
-.form-input {
-  width: 100%;
-  padding: 10px 14px;
-  border: 1px solid rgba(59, 130, 246, 0.15);
-  border-radius: 8px;
-  background: rgba(16, 22, 48, 0.7);
-  color: var(--text-primary);
-  font-size: 0.9rem;
-  outline: none;
-  transition: border-color 0.2s, box-shadow 0.2s;
-}
-
-.form-input::placeholder {
-  color: var(--text-muted);
-}
-
-.form-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
-}
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-  margin-top: 26px;
-}
-
-.btn-cancel {
-  padding: 9px 20px;
-  border: 1px solid rgba(59, 130, 246, 0.15);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.9rem;
-  cursor: pointer;
-  transition: background 0.2s, border-color 0.2s;
-}
-
-.btn-cancel:hover {
-  background: rgba(59, 130, 246, 0.08);
-  border-color: rgba(59, 130, 246, 0.3);
-}
-
-.btn-confirm {
-  padding: 9px 20px;
-  border: none;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 0.9rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.2s, box-shadow 0.2s;
-}
-
-.btn-confirm:hover {
-  background: var(--accent-hover);
-  box-shadow: 0 4px 16px rgba(59, 130, 246, 0.35);
 }
 </style>
